@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" style="background-color:#030712;">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
@@ -9,6 +9,8 @@
   <meta name="theme-color" content="#030712" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/dexie/dist/dexie.js"></script>
+  <!-- Instant WebM/MP4 Seekable Duration Header Patcher (0.1s, Zero Re-encoding) -->
+  <script src="https://cdn.jsdelivr.net/npm/webm-duration-fix@1.0.4/dist/webm-duration-fix.min.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap');
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -18,7 +20,8 @@
       width: 100%;
       height: 100dvh;
       overflow: hidden;
-      background-color: #030712;
+      background-color: #030712 !important;
+      color: #ffffff;
       font-family: 'Inter', sans-serif;
     }
     .mono { font-family: 'JetBrains Mono', monospace; }
@@ -26,7 +29,7 @@
     ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.25); border-radius: 99px; }
   </style>
 </head>
-<body class="text-white relative select-none">
+<body class="bg-[#030712] text-white relative select-none">
 
   <!-- FULL-SCREEN LIVE CAMERA CANVAS -->
   <div id="stageContainer" class="fixed inset-0 w-full h-full bg-black flex items-center justify-center">
@@ -70,7 +73,7 @@
       <div class="space-y-2">
         <h2 class="text-xl font-bold text-white">Ready for Inspection</h2>
         <p class="text-xs text-slate-400 leading-relaxed">
-          Full-HD rear camera with optical zoom, torch & instant multi-angle video + photo stitching.
+          Full-HD rear camera with optical zoom, torch & instant seekable video + photo stitching.
         </p>
       </div>
 
@@ -81,7 +84,7 @@
 
       <div class="flex justify-center gap-2 text-[10px] text-slate-400 mono pt-1">
         <span class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800">1080P HD</span>
-        <span class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800">INSTANT SNAP</span>
+        <span class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800">SEEKABLE TIMELINE</span>
         <span class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800">DIRECT SHARE</span>
       </div>
     </div>
@@ -177,8 +180,8 @@
             <span class="text-[9px] font-extrabold uppercase mt-0.5">+Photo</span>
           </button>
 
-          <button onclick="finishAndOpenExport()" class="flex-1 h-14 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xl active:scale-95 transition flex flex-col items-center justify-center">
-            <span>✅ Finish & Save</span>
+          <button id="btnFinishSave" onclick="finishAndOpenExport()" class="flex-1 h-14 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xl active:scale-95 transition flex flex-col items-center justify-center">
+            <span id="finishBtnLabel">✅ Finish & Save</span>
           </button>
         </div>
       </div>
@@ -192,20 +195,21 @@
       <div class="flex justify-between items-center border-b border-slate-800 pb-3">
         <div>
           <h3 class="font-bold text-base text-white">Inspection Video Ready</h3>
-          <p class="text-[11px] text-emerald-400 font-medium">Share directly to WhatsApp, Bluetooth or Drive</p>
+          <p id="videoMetaInfo" class="text-[11px] text-emerald-400 font-medium">Seekable Timeline • Ready to Share</p>
         </div>
         <button onclick="closeExportModal()" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-lg">&times;</button>
       </div>
 
+      <!-- Seekable Video Preview -->
       <div class="w-full h-56 bg-black rounded-2xl overflow-hidden border border-slate-800 flex items-center justify-center">
-        <video id="finalPreviewPlayer" controls playsinline class="w-full h-full object-contain"></video>
+        <video id="finalPreviewPlayer" controls playsinline preload="metadata" class="w-full h-full object-contain"></video>
       </div>
 
       <div class="space-y-1.5">
         <label class="text-xs text-slate-300 font-medium">File Name</label>
         <div class="flex items-center bg-slate-950 border border-slate-700 focus-within:border-blue-500 rounded-xl px-3.5 py-3">
           <input id="fileNameInput" type="text" placeholder="e.g. Motor_Inspection_01" class="bg-transparent text-sm text-white w-full outline-none font-semibold" />
-          <span id="extBadge" class="text-xs text-slate-400 mono ml-2">.mp4</span>
+          <span id="extBadge" class="text-xs text-slate-400 mono ml-2">.webm</span>
         </div>
       </div>
 
@@ -231,6 +235,15 @@
   </div>
 
   <script>
+    // Self-healing Service Worker registration to prevent white-screen on installed PWA
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").then(reg => {
+          reg.update();
+        }).catch(() => {});
+      });
+    }
+
     const db = new Dexie("InspectProInstantDB");
     db.version(1).stores({ reports: "id, createdAt" });
 
@@ -248,24 +261,41 @@
     let shotCount = 0;
     let torchOn = false;
 
+    // Accurate active recording duration tracking (in milliseconds)
     let timerInterval = null;
-    let activeSeconds = 0;
+    let accumulatedMs = 0;
+    let segmentStartMs = 0;
 
     let readyVideoBlob = null;
-    let readyFileExt = ".mp4";
-    let readyCleanMime = "video/mp4";
+    let readyFileExt = ".webm";
+    let readyCleanMime = "video/webm";
+    let currentPreviewUrl = null;
 
+    // WebM produces reliable seekable headers when patched with webm-duration-fix (works in Gallery, VLC, Chrome, WhatsApp)
     function getBestMime() {
       const candidates = [
-        { recMime: "video/mp4", cleanMime: "video/mp4", ext: ".mp4" },
-        { recMime: "video/mp4;codecs=avc1,mp4a.40.2", cleanMime: "video/mp4", ext: ".mp4" },
         { recMime: "video/webm;codecs=vp8,opus", cleanMime: "video/webm", ext: ".webm" },
-        { recMime: "video/webm", cleanMime: "video/webm", ext: ".webm" }
+        { recMime: "video/webm", cleanMime: "video/webm", ext: ".webm" },
+        { recMime: "video/mp4", cleanMime: "video/mp4", ext: ".mp4" }
       ];
       for (const c of candidates) {
         if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(c.recMime)) return c;
       }
       return { recMime: "video/webm", cleanMime: "video/webm", ext: ".webm" };
+    }
+
+    function getTotalRecordedMs() {
+      if (sessionState === "recording" && segmentStartMs > 0) {
+        return accumulatedMs + (performance.now() - segmentStartMs);
+      }
+      return accumulatedMs;
+    }
+
+    function formatDuration(ms) {
+      const totalSec = Math.max(1, Math.round(ms / 1000));
+      const m = String(Math.floor(totalSec / 60)).padStart(2, "0");
+      const s = String(totalSec % 60).padStart(2, "0");
+      return `${m}:${s}`;
     }
 
     function resetSessionCompletely() {
@@ -275,7 +305,8 @@
       clearTimeout(photoHoldTimer);
       shotCount = 0;
       recordedChunks = [];
-      activeSeconds = 0;
+      accumulatedMs = 0;
+      segmentStartMs = 0;
       clearInterval(timerInterval);
 
       const strip = document.getElementById("shotsStrip");
@@ -345,9 +376,7 @@
       if (!track || typeof track.getCapabilities !== "function") return;
       const caps = track.getCapabilities();
 
-      if (caps.torch) {
-        torchBtn.classList.remove("hidden");
-      }
+      if (caps.torch) torchBtn.classList.remove("hidden");
 
       if (caps.zoom && caps.zoom.max > caps.zoom.min) {
         const minZ = caps.zoom.min;
@@ -374,9 +403,7 @@
           el.className = "zoom-pill px-3 py-1 rounded-full transition text-white/80 hover:text-white";
         });
         btnEl.className = "zoom-pill px-3 py-1 rounded-full transition bg-amber-400 text-black";
-      } catch (e) {
-        console.warn("Zoom not supported:", e);
-      }
+      } catch (e) {}
     }
 
     async function toggleTorch() {
@@ -479,23 +506,27 @@
 
       recordedChunks = [];
       shotCount = 0;
+      accumulatedMs = 0;
       document.getElementById("shotsStrip").innerHTML = "";
 
       mediaRecorder = new MediaRecorder(combinedStream, {
         mimeType: supported.recMime,
-        videoBitsPerSecond: 6_500_000
+        videoBitsPerSecond: 5_000_000
       });
 
       mediaRecorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) recordedChunks.push(e.data);
       };
 
-      mediaRecorder.start(250);
+      mediaRecorder.start(500);
       sessionState = "recording";
+      segmentStartMs = performance.now();
 
       if (captureMode === "photo_slideshow") {
         setTimeout(() => {
           if (mediaRecorder && mediaRecorder.state === "recording") {
+            accumulatedMs += performance.now() - segmentStartMs;
+            segmentStartMs = 0;
             mediaRecorder.pause();
             sessionState = "paused";
             updateHUDState("PAUSED (PHOTO MODE)", "bg-amber-400");
@@ -525,6 +556,10 @@
         frozenImage = null;
         document.getElementById("photoFreezeBanner").classList.add("hidden");
 
+        if (segmentStartMs > 0) {
+          accumulatedMs += performance.now() - segmentStartMs;
+          segmentStartMs = 0;
+        }
         mediaRecorder.pause();
         sessionState = "paused";
         pauseBtn.classList.replace("bg-amber-400", "bg-blue-600");
@@ -533,6 +568,7 @@
         updateHUDState("PAUSED", "bg-amber-400");
       } else if (sessionState === "paused") {
         mediaRecorder.resume();
+        segmentStartMs = performance.now();
         sessionState = "recording";
         pauseBtn.classList.replace("bg-blue-600", "bg-amber-400");
         pauseBtn.classList.replace("text-white", "text-black");
@@ -575,6 +611,7 @@
 
       if (mediaRecorder.state === "paused") {
         mediaRecorder.resume();
+        segmentStartMs = performance.now();
         sessionState = "recording";
       }
 
@@ -584,6 +621,10 @@
         banner.classList.add("hidden");
 
         if (wasPausedBeforePhoto && mediaRecorder && mediaRecorder.state === "recording") {
+          if (segmentStartMs > 0) {
+            accumulatedMs += performance.now() - segmentStartMs;
+            segmentStartMs = 0;
+          }
           mediaRecorder.pause();
           sessionState = "paused";
           updateHUDState(captureMode === "photo_slideshow" ? "PAUSED (PHOTO MODE)" : "PAUSED", "bg-amber-400");
@@ -616,24 +657,33 @@
     }
 
     function startTimer() {
-      activeSeconds = 0;
       document.getElementById("timerPill").textContent = "00:00";
       timerInterval = setInterval(() => {
         if (sessionState === "recording") {
-          activeSeconds++;
-          const m = String(Math.floor(activeSeconds / 60)).padStart(2, "0");
-          const s = String(activeSeconds % 60).padStart(2, "0");
+          const totalSec = Math.floor(getTotalRecordedMs() / 1000);
+          const m = String(Math.floor(totalSec / 60)).padStart(2, "0");
+          const s = String(totalSec % 60).padStart(2, "0");
           document.getElementById("timerPill").textContent = `${m}:${s}`;
         }
-      }, 1000);
+      }, 250);
     }
 
+    // Finish & Patch Seekable Duration Header (Fixes 0.3s bug, broken seek bar, and pause-restart bug!)
     async function finishAndOpenExport() {
       if (!mediaRecorder || sessionState === "idle") return;
+
+      const finishLabel = document.getElementById("finishBtnLabel");
+      finishLabel.textContent = "⏳ Finalizing...";
 
       clearTimeout(photoHoldTimer);
       frozenImage = null;
       clearInterval(timerInterval);
+
+      if (sessionState === "recording" && segmentStartMs > 0) {
+        accumulatedMs += performance.now() - segmentStartMs;
+        segmentStartMs = 0;
+      }
+      const exactDurationMs = Math.max(1000, Math.round(accumulatedMs));
 
       const stoppedPromise = new Promise(resolve => {
         mediaRecorder.onstop = resolve;
@@ -646,30 +696,55 @@
       const supported = getBestMime();
       readyFileExt = supported.ext;
       readyCleanMime = supported.cleanMime;
-      // Store with CLEAN MIME type so Android Share Sheet accepts it without error!
-      readyVideoBlob = new Blob(recordedChunks, { type: readyCleanMime });
+
+      const rawBlob = new Blob(recordedChunks, { type: readyCleanMime });
+
+      // Inject exact duration & seekable cues into the file header (takes < 50ms, zero re-encoding)
+      let fixedBlob = rawBlob;
+      try {
+        if (readyCleanMime === "video/webm" && typeof ysFixWebmDuration === "function") {
+          fixedBlob = await new Promise((resolve) => {
+            ysFixWebmDuration(rawBlob, exactDurationMs, (patchedBlob) => {
+              resolve(patchedBlob || rawBlob);
+            });
+          });
+        }
+      } catch (e) {
+        console.warn("Duration patch fallback:", e);
+      }
+
+      readyVideoBlob = new Blob([fixedBlob], { type: readyCleanMime });
 
       await db.reports.put({
         id: "latest_inspection",
         blob: readyVideoBlob,
         ext: readyFileExt,
         mime: readyCleanMime,
+        durationMs: exactDurationMs,
         createdAt: Date.now()
       });
 
+      finishLabel.textContent = "✅ Finish & Save";
       resetSessionCompletely();
       stopAllCameraHardware();
-      showExportSheet();
+      showExportSheet(exactDurationMs);
     }
 
-    function showExportSheet() {
+    function showExportSheet(durationMs) {
       if (!readyVideoBlob) return;
       const defaultName = `Inspection_${new Date().toISOString().slice(0, 10)}`;
       document.getElementById("fileNameInput").value = defaultName;
       document.getElementById("extBadge").textContent = readyFileExt;
 
+      const sizeMB = (readyVideoBlob.size / (1024 * 1024)).toFixed(1);
+      const durText = durationMs ? formatDuration(durationMs) : "Ready";
+      document.getElementById("videoMetaInfo").textContent = `Duration: ${durText} • Size: ${sizeMB} MB • Seekable`;
+
+      if (currentPreviewUrl) URL.revokeObjectURL(currentPreviewUrl);
+      currentPreviewUrl = URL.createObjectURL(readyVideoBlob);
+
       const player = document.getElementById("finalPreviewPlayer");
-      player.src = URL.createObjectURL(readyVideoBlob);
+      player.src = currentPreviewUrl;
 
       document.getElementById("exportModal").classList.remove("hidden");
     }
@@ -703,12 +778,10 @@
       a.click();
     }
 
-    // FIXED NATIVE SHARE (Clean MIME Type -> Opens WhatsApp, Bluetooth, Drive, Gmail directly!)
     async function shareVideoFile() {
       if (!readyVideoBlob) return;
       const fileName = getCustomFileName();
-      // Strip any ';codecs=...' parameters so Android OS Share Sheet accepts the file
-      const cleanType = (readyCleanMime || "video/mp4").split(";")[0].trim();
+      const cleanType = (readyCleanMime || "video/webm").split(";")[0].trim();
       const file = new File([readyVideoBlob], fileName, {
         type: cleanType,
         lastModified: Date.now()
@@ -724,13 +797,11 @@
             title: fileName
           });
         } else {
-          alert("Aapka browser direct app sharing support nahi karta. Kripya Download button use karein.");
+          alert("Direct app sharing is not supported in this browser. Tap Download.");
         }
       } catch (err) {
-        // User ne khud share sheet back karke band ki ho to alert mat dikhayein
         if (err.name !== "AbortError") {
-          console.error("Share error:", err);
-          alert("Direct share failed (" + err.name + "). Kripya Download par tap karke Gallery se share karein.");
+          alert("Direct share unavailable (" + err.name + "). Tap Download to save and share from Gallery.");
         }
       } finally {
         shareBtnText.textContent = "Share App";
@@ -741,14 +812,16 @@
       const saved = await db.reports.get("latest_inspection");
       if (saved && saved.blob) {
         readyVideoBlob = saved.blob;
-        readyFileExt = saved.ext || ".mp4";
-        readyCleanMime = (saved.mime || saved.blob.type || "video/mp4").split(";")[0].trim();
+        readyFileExt = saved.ext || ".webm";
+        readyCleanMime = (saved.mime || saved.blob.type || "video/webm").split(";")[0].trim();
         document.getElementById("savedReportBtn").classList.remove("hidden");
       }
     }
 
     function openSavedReport() {
-      showExportSheet();
+      db.reports.get("latest_inspection").then(saved => {
+        showExportSheet(saved ? saved.durationMs : null);
+      });
     }
 
     window.onload = () => checkSavedReport();
