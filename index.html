@@ -236,13 +236,6 @@
 
   <script>
     // Self-healing Service Worker registration to prevent white-screen on installed PWA
-    if ("serviceWorker" in navigator) {
-      window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js").then(reg => {
-          reg.update();
-        }).catch(() => {});
-      });
-    }
 
     const db = new Dexie("InspectProInstantDB");
     db.version(1).stores({ reports: "id, createdAt" });
