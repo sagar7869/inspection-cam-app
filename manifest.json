@@ -1,15 +1,19 @@
+
 {
-  "name": "InspectCam Pro",
-  "short_name": "InspectCam",
-  "start_url": "/",
+  "name": "InspectPro — Sagar Audit Studio",
+  "short_name": "InspectPro",
+  "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#030712",
-  "theme_color": "#111827",
+  "theme_color": "#030712",
   "icons": [
     {
       "src": "icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }
