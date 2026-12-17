@@ -77,6 +77,8 @@
         </p>
       </div>
 
+      <div id="storageStatus" class="text-[11px] text-slate-400 leading-relaxed" aria-live="polite">Checking available browser storage...</div>
+
       <button onclick="openFullCamera()" class="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:scale-95 transition text-white font-semibold text-sm py-4 rounded-2xl shadow-xl shadow-blue-600/25 flex items-center justify-center gap-2">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
         <span>Open HD Camera</span>
@@ -270,6 +272,7 @@
 
     let readyVideoBlob = null;
     let currentPreviewUrl = null;
+    const MIN_FREE_STORAGE_BYTES = 200 * 1024 * 1024; // 200 MB minimum browser storage estimate
 
     function formatDuration(ms) {
       const totalSec = Math.max(1, Math.round(ms / 1000));
@@ -492,8 +495,59 @@
       }
     }
 
+    // Browser storage estimate (not a direct reading of total phone free space).
+    async function getAvailableBrowserStorage() {
+      if (!navigator.storage || !navigator.storage.estimate) return null;
+      const estimate = await navigator.storage.estimate();
+      if (typeof estimate.quota !== "number" || typeof estimate.usage !== "number") return null;
+      return Math.max(0, estimate.quota - estimate.usage);
+    }
+
+    function formatStorage(bytes) {
+      if (bytes === null) return "Unavailable";
+      return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
+    }
+
+    async function updateStorageStatus() {
+      const status = document.getElementById("storageStatus");
+      if (!status) return;
+      try {
+        const available = await getAvailableBrowserStorage();
+        if (available === null) {
+          status.textContent = "Storage estimate is not supported by this browser. Use phone Settings to check free space.";
+          status.className = "text-[11px] text-amber-300 leading-relaxed";
+        } else if (available < MIN_FREE_STORAGE_BYTES) {
+          status.textContent = `⚠ Low browser storage: approx. ${formatStorage(available)} available. Free at least 200 MB before recording.`;
+          status.className = "text-[11px] text-red-300 leading-relaxed";
+        } else {
+          status.textContent = `Approx. ${formatStorage(available)} browser storage available • Minimum required: 200 MB`;
+          status.className = "text-[11px] text-emerald-300 leading-relaxed";
+        }
+      } catch (error) {
+        status.textContent = "Could not check browser storage. Please check free space in phone Settings.";
+        status.className = "text-[11px] text-amber-300 leading-relaxed";
+      }
+    }
+
     // REAL-TIME HARDWARE H.264 + AAC MP4 RECORDING ENGINE
     async function startInspectionSession() {
+      let availableStorage;
+      try {
+        availableStorage = await getAvailableBrowserStorage();
+      } catch (error) {
+        availableStorage = null;
+      }
+
+      if (availableStorage !== null && availableStorage < MIN_FREE_STORAGE_BYTES) {
+        alert(`Not enough available browser storage. Only about ${formatStorage(availableStorage)} is available. Please free up storage until at least 200 MB is available, then try again.`);
+        await updateStorageStatus();
+        return;
+      }
+      if (availableStorage === null) {
+        const proceed = confirm("This browser cannot report available storage. Check your phone Settings and make sure at least 200 MB is free. Continue recording?");
+        if (!proceed) return;
+      }
+
       if (typeof VideoEncoder === "undefined" || typeof Mp4Muxer === "undefined") {
         alert("Your browser does not support hardware MP4 encoding. Please use latest Chrome.");
         return;
@@ -766,12 +820,17 @@
         mp4Muxer.finalize();
         readyVideoBlob = new Blob([mp4Muxer.target.buffer], { type: "video/mp4" });
 
-        await db.reports.put({
-          id: "latest_inspection",
-          blob: readyVideoBlob,
-          durationMs: exactDurationMs,
-          createdAt: Date.now()
-        });
+        try {
+          await db.reports.put({
+            id: "latest_inspection",
+            blob: readyVideoBlob,
+            durationMs: exactDurationMs,
+            createdAt: Date.now()
+          });
+        } catch (storageError) {
+          console.error("Browser storage backup failed:", storageError);
+          alert("Video was created, but the browser could not save its backup because storage may be full. Please download the video now.");
+        }
       } catch (err) {
         console.error("MP4 Finalize Error:", err);
         alert("Error finalizing MP4: " + err.message);
@@ -826,12 +885,40 @@
     }
 
     function downloadVideoFile() {
-      if (!readyVideoBlob) return;
-      const url = URL.createObjectURL(readyVideoBlob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = getCustomFileName();
-      a.click();
+      try {
+        // The in-memory blob is always the newest completed recording.
+        const blobToDownload = readyVideoBlob;
+        if (!blobToDownload || !blobToDownload.size) {
+          db.reports.get("latest_inspection").then(saved => {
+            if (saved && saved.blob && saved.blob.size) {
+              readyVideoBlob = saved.blob;
+              triggerVideoDownload(saved.blob);
+            } else {
+              alert("No completed video is available to download. Finish and save the recording first.");
+            }
+          }).catch(error => {
+            console.error("Could not load saved video:", error);
+            alert("No saved video is available. Please finish recording again.");
+          });
+          return;
+        }
+        triggerVideoDownload(blobToDownload);
+      } catch (error) {
+        console.error("Video download failed:", error);
+        alert("Download failed. Please try again. " + (error.message || ""));
+      }
+    }
+
+    function triggerVideoDownload(blob) {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = getCustomFileName();
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
 
     async function shareVideoFile() {
@@ -877,7 +964,10 @@
       });
     }
 
-    window.onload = () => checkSavedReport();
+    window.onload = () => {
+      checkSavedReport();
+      updateStorageStatus();
+    };
   </script>
 </body>
 </html>
